@@ -21,64 +21,98 @@ router.get("/search", async (req, res) => {
   res.json(result.rows);
 });
 
-// ADD FRIEND
-router.post("/add-friend/:id", auth, async (req, res) => {
+// 1. SEND FRIEND REQUEST
+router.post("/send-request/:id", auth, async (req, res) => {
   try {
-    const userId = req.user.id;
-    const friendId = parseInt(req.params.id);
+    const senderId = req.user.id;
+    const receiverId = parseInt(req.params.id);
 
-    if (userId === friendId) {
-      return res.status(400).send("Cannot add yourself");
-    }
+    if (senderId === receiverId) return res.status(400).send("Cannot add yourself");
 
-    // check BOTH directions
+    // Check if a request or friendship already exists in either direction
     const existing = await pool.query(
-      `SELECT * FROM friends 
-       WHERE (user_id=$1 AND friend_id=$2) 
-       OR (user_id=$2 AND friend_id=$1)`,
-      [userId, friendId]
+      `SELECT * FROM friends WHERE (user_id=$1 AND friend_id=$2) OR (user_id=$2 AND friend_id=$1)`,
+      [senderId, receiverId]
     );
 
     if (existing.rows.length > 0) {
-      return res.status(400).send("Already friends");
+      return res.status(400).send("Request already sent or already friends");
     }
 
-    // insert both sides
+    // Insert as pending (only ONE row needed now!)
     await pool.query(
-      "INSERT INTO friends (user_id, friend_id) VALUES ($1, $2)",
-      [userId, friendId]
+      "INSERT INTO friends (user_id, friend_id, status) VALUES ($1, $2, 'pending')",
+      [senderId, receiverId]
     );
 
-    await pool.query(
-      "INSERT INTO friends (user_id, friend_id) VALUES ($1, $2)",
-      [friendId, userId]
-    );
-
-    res.send("Friend added");
-
+    res.send("Friend request sent!");
   } catch (err) {
-    console.log(err);
     res.status(500).send("Server error");
   }
 });
 
-// GET FRIENDS
+// 2. GET PENDING REQUESTS (People who added YOU)
+router.get("/friend-requests", auth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT users.id, users.username 
+       FROM friends
+       JOIN users ON friends.user_id = users.id
+       WHERE friends.friend_id = $1 AND friends.status = 'pending'`,
+      [req.user.id] // You are the receiver (friend_id)
+    );
+    res.json(result.rows);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send("Server error fetching requests.");
+  }
+});
+
+// 3. ACCEPT FRIEND REQUEST
+router.post("/accept-request/:id", auth, async (req, res) => {
+  try {
+    // Update the status to accepted where you are the receiver
+    await pool.query(
+      "UPDATE friends SET status = 'accepted' WHERE user_id = $1 AND friend_id = $2",
+      [req.params.id, req.user.id] // params.id is the sender
+    );
+    res.send("Friend request accepted!");
+  } catch (err) {
+    res.status(500).send("Server error");
+  }
+});
+
+// 4. GET ACCEPTED FRIENDS
 router.get("/friends", auth, async (req, res) => {
   try {
     const userId = req.user.id;
-
+    // Find friends where status is accepted, checking both sides of the relationship
     const result = await pool.query(
       `SELECT users.id, users.username, users.email
        FROM friends
-       JOIN users ON friends.friend_id = users.id
-       WHERE friends.user_id = $1`,
+       JOIN users ON (users.id = friends.friend_id OR users.id = friends.user_id)
+       WHERE (friends.user_id = $1 OR friends.friend_id = $1) 
+       AND friends.status = 'accepted'
+       AND users.id != $1`,
       [userId]
     );
-
     res.json(result.rows);
-
   } catch (err) {
-    console.log(err);
+    res.status(500).send("Server error");
+  }
+});
+
+// 5. REMOVE FRIEND / DECLINE REQUEST
+router.delete("/remove-friend/:id", auth, async (req, res) => {
+  try {
+    await pool.query(
+      `DELETE FROM friends 
+       WHERE (user_id = $1 AND friend_id = $2) 
+       OR (user_id = $2 AND friend_id = $1)`,
+      [req.user.id, req.params.id]
+    );
+    res.send("Friend removed");
+  } catch (err) {
     res.status(500).send("Server error");
   }
 });
@@ -88,27 +122,37 @@ router.post("/update-stats", async (req, res) => {
   try {
     const { winnerId, loserId } = req.body;
 
-    if (!winnerId || !loserId) {
-      return res.status(400).send("Missing data");
-    }
+    // 1. Update the totals (Your existing code)
+    await pool.query("UPDATE users SET wins = wins + 1, rating = rating + 10 WHERE id = $1", [winnerId]);
+    await pool.query("UPDATE users SET losses = losses + 1, rating = rating - 10 WHERE id = $1", [loserId]);
 
-    if (winnerId === loserId) {
-      return res.status(400).send("Invalid match");
-    }
-
+    // 2. LOG THE MATCH (New code!)
     await pool.query(
-      "UPDATE users SET wins = wins + 1, rating = rating + 10 WHERE id = $1",
-      [winnerId]
+      "INSERT INTO matches (winner_id, loser_id) VALUES ($1, $2)",
+      [winnerId, loserId]
     );
 
-    await pool.query(
-      "UPDATE users SET losses = losses + 1, rating = rating - 10 WHERE id = $1",
-      [loserId]
-    );
-
-    res.send("Updated");
+    res.send("Stats updated and match logged");
   } catch (err) {
-    console.log(err);
+    res.status(500).send("Server error");
+  }
+});
+
+router.get("/match-history", auth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT m.id, m.played_at, 
+              w.username as winner_name, l.username as loser_name,
+              CASE WHEN m.winner_id = $1 THEN 'Victory' ELSE 'Defeat' END as result
+       FROM matches m
+       JOIN users w ON m.winner_id = w.id
+       JOIN users l ON m.loser_id = l.id
+       WHERE m.winner_id = $1 OR m.loser_id = $1
+       ORDER BY m.played_at DESC LIMIT 5`,
+      [req.user.id]
+    );
+    res.json(result.rows);
+  } catch (err) {
     res.status(500).send("Server error");
   }
 });

@@ -1,15 +1,20 @@
 const jwt = require("jsonwebtoken");
 
 module.exports = (req, res, next) => {
-  const token = req.headers.authorization;
+  const authHeader = req.headers.authorization;
 
-  if (!token) return res.status(401).send("No token");
+  if (!authHeader) return res.status(401).send("No token");
 
   try {
+    // This splits "Bearer <token>" into an array and grabs just the <token> part
+    const token = authHeader.split(" ")[1]; 
+    
+    if (!token) return res.status(401).send("Token format invalid");
+
     const verified = jwt.verify(token, process.env.JWT_SECRET);
     req.user = verified;
     next();
-  } catch {
+  } catch (err) {
     res.status(400).send("Invalid token");
   }
 };
