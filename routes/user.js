@@ -157,5 +157,17 @@ router.get("/match-history", auth, async (req, res) => {
   }
 });
 
+router.post("/heartbeat", auth, async (req, res) => {
+  try {
+    await pool.query(
+      "UPDATE users SET last_seen = NOW() WHERE id = $1",
+      [req.user.id]
+    );
+    res.sendStatus(200);
+  } catch (err) {
+    res.status(500).send("Heartbeat failed");
+  }
+});
+
 
 module.exports = router;
